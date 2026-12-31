@@ -279,6 +279,7 @@ test("malformed JSON and invalid params return JSON-RPC errors", async () => {
     });
     assert.equal(invalid.error.code, -32602);
 
+    await initialize(socketPath);
     const wrongParams = await request(socketPath, "sandbox/execute", {
       command: 42,
       cwd: "/",
