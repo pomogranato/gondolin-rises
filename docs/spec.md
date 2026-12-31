@@ -18,17 +18,19 @@ Wrapper config dir: `--gondolin-config-dir DIR`, else `GONDOLIN_RISES_CONFIG_DIR
 
 Start VM and verify guest Python before spawn Vibe. Missing/old Python fails with actionable custom-image guidance. Handshake returns protocol 2, absolute guest workspace matching host CWD, guest Python executable, optional instructions. No custom tools declaration.
 
-Socket: fresh 0700 directory, mode 0600 Unix socket, short path, outside every host mount. No safe location fails startup. One compact JSON-RPC 2.0 request line and one reply line per connection. Maximum request line 64 MiB. Answer concurrent requests concurrently. Unknown method returns -32601; malformed request/params return JSON-RPC errors.
+Socket: fresh 0700 directory, mode 0600 Unix socket, short path, outside every host mount. No safe location fails startup. One compact JSON-RPC 2.0 request line and one reply line per connection. Maximum request/reply line 64 MiB. Answer concurrent requests concurrently. Unknown method returns -32601; malformed request/params return JSON-RPC errors. Close during listen still closes listener.
 
-`sandbox/execute`: run `/bin/sh -c COMMAND` in requested guest CWD with guest environment; buffer stdout/stderr. Nonzero exit normal result. Timeout aborts exec; Gondolin kills guest process group. Reply error -32001 with `data.timeoutSeconds` for positive timeout. Other exec failure returns sandbox error. No host execution.
+Guest exec: stream stdout/stderr through Gondolin pipes; never unbounded host buffering. Combined output cap 10 MiB for `sandbox/execute`, 64 KiB for Python detection, base64 size plus 64 KiB for guest read helper. Excess kills guest process group, waits for exec exit, returns sandbox error. Never silent truncation.
+
+`sandbox/execute`: run `/bin/sh -c COMMAND` in requested guest CWD with guest environment. Nonzero exit normal result. Timeout aborts exec; Gondolin kills guest process group. Reply error -32001 with `data.timeoutSeconds` for positive timeout. Other exec failure returns sandbox error. No host execution.
 
 `sandbox/readFile`: follow guest symlinks; return base64 of at most `maxBytes` from regular file, else null. Missing, directory, other non-regular file returns null. Read/open failure returns sandbox error. Reject negative/non-integer limit or limit over 32 MiB. Never buffer whole file beyond limit.
 
-Wrapper requires Vibe `-p`/`--prompt` or `--prompt-file`; rejects caller `--agent-socket`, `--workdir`, `--worktree`, `--add-dir`, `--continue`. Forward other args and stdio. Never inject `--auto-approve`. Preserve Vibe exit code; forward SIGINT/SIGTERM. Wrapper notices stderr only. Close socket, abort active execs, close VM once on exit/signal; remove socket directory. Vibe `--resume` allowed as new run.
+Wrapper requires Vibe `-p`/`--prompt` or `--prompt-file`; rejects caller `--agent-socket`, `--workdir`, `--worktree`, `--add-dir`, `-c`/`--continue`. Forward other args and stdio. Never inject `--auto-approve`. Preserve Vibe exit code; forward SIGINT/SIGTERM. Wrapper notices stderr only. Non-Unix fails before VM start. Close socket, abort active execs, close VM once on exit/signal; remove socket directory. Vibe `--resume` allowed as new run.
 
 Model calls, session storage, MCP, hooks, user skills stay on host. Workspace context and project skills come from guest. Vibe ignores project `.vibe` config in sandbox mode. Approvals see guest path strings, not host symlink targets; wrapper adds no approval bypass.
 
-Opt-in real integration test requires Node 24+, Gondolin host dependencies, Python guest image, Vibe protocol 2. Default tests use fake VM/socket client and need neither QEMU nor Vibe.
+Default tests use fake VM/socket client; need no QEMU, Vibe, guest Python, or host Python. Opt-in real protocol test requires Node 24+, Gondolin host dependencies, Python guest image; uses raw protocol client, no Vibe/model call. Separate opt-in end-to-end test requires actual Vibe, model credentials, Python guest image; explicit caller `--auto-approve`, bounded turns/tokens/time. Never enable end-to-end test by default.
 
 ## Configuration
 
