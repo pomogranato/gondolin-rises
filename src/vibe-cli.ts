@@ -330,8 +330,8 @@ export async function runVibeCli(
     stderr("gondolin-vibe: Vibe agent sockets require Unix");
     return 1;
   }
-  const notify: Notify = (message, level) => {
-    if (level !== "error") stderr(`gondolin-vibe: ${message}`);
+  const notify: Notify = (message, _level) => {
+    stderr(`gondolin-vibe: ${message}`);
   };
   if (options.updateImage) {
     try {
