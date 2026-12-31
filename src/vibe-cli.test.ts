@@ -329,3 +329,29 @@ test("usage errors return 1 without starting sandbox", async () => {
   assert.equal(sandboxCreated, false);
   assert.match(errors.join("\n"), /requires.*-p|prompt/i);
 });
+
+test("wrapper sends every sandbox notice level to stderr", async () => {
+  const sandbox = new FakeCliSandbox();
+  const child = new FakeChild();
+  const errors: string[] = [];
+  const output: string[] = [];
+  const code = await runVibeCli(["-p", "hello"], {
+    createSandbox: ({ notify }) => {
+      notify("information", "info");
+      notify("warning", "warning");
+      notify("error", "error");
+      return sandbox;
+    },
+    spawnProcess: () => {
+      child.finish(0);
+      return child;
+    },
+    stdout: (message) => output.push(message),
+    stderr: (message) => errors.push(message),
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(output, []);
+  assert.match(errors.join("\n"), /information/);
+  assert.match(errors.join("\n"), /warning/);
+  assert.match(errors.join("\n"), /error/);
+});
