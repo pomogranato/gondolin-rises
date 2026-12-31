@@ -12,6 +12,7 @@ import {
   createEditTool,
   createReadTool,
   createWriteTool,
+  loadProjectContextFiles,
 } from "@earendil-works/pi-coding-agent";
 import { assertHostDependencies } from "./dependencies.ts";
 import { loadBuildConfig } from "./build-config.ts";
@@ -26,6 +27,43 @@ import {
 } from "./operations.ts";
 import { createSandbox } from "./sandbox.ts";
 
+type ContextFile = { path: string; content: string };
+
+function createSandboxInstructionSelector(
+  cwd: string,
+  agentDir: string,
+  replacement: ContextFile,
+) {
+  const configDir = path.resolve(agentDir);
+  const fromAgentDir = (file: ContextFile) =>
+    path.resolve(path.dirname(file.path)) === configDir;
+  const normal = loadProjectContextFiles({ cwd, agentDir });
+  const globalFile = normal.find(fromAgentDir);
+  const normalPaths = new Set(normal.map((file) => file.path));
+  // Pi can deduplicate a project alias against global AGENTS.md. Discover the
+  // project view using the replacement file itself as a non-directory agentDir.
+  const project = globalFile
+    ? loadProjectContextFiles({ cwd, agentDir: replacement.path })
+    : [];
+  const aliasIndex = project.findIndex((file) => !normalPaths.has(file.path));
+  const laterPaths = new Set(
+    project.slice(aliasIndex + 1).map((file) => file.path),
+  );
+
+  return (contextFiles: ContextFile[]) => {
+    const kept = contextFiles.filter((file) => !fromAgentDir(file));
+    if (
+      aliasIndex >= 0 &&
+      contextFiles.some((file) => file.path === globalFile?.path) &&
+      !kept.some((file) => file.path === project[aliasIndex].path)
+    ) {
+      const before = kept.findIndex((file) => laterPaths.has(file.path));
+      kept.splice(before < 0 ? kept.length : before, 0, project[aliasIndex]);
+    }
+    return [replacement, ...kept];
+  };
+}
+
 export default async function (pi: ExtensionAPI) {
   const agentDir = getAgentDir();
   let config: BuildConfig | null = null;
@@ -36,7 +74,7 @@ export default async function (pi: ExtensionAPI) {
     configError = error instanceof Error ? error : new Error(String(error));
   }
   let userConfig: UserConfig | null = null;
-  let sandboxInstructions: { path: string; content: string } | undefined;
+  let sandboxInstructions: ContextFile | undefined;
   let userConfigError: Error | undefined;
   try {
     userConfig = await loadUserConfig(agentDir);
@@ -60,6 +98,9 @@ export default async function (pi: ExtensionAPI) {
   }
   const mounts = userConfig?.mounts ?? [];
   const localCwd = process.cwd();
+  const selectInstructions = sandboxInstructions
+    ? createSandboxInstructionSelector(localCwd, agentDir, sandboxInstructions)
+    : undefined;
 
   const localRead = createReadTool(localCwd);
   const localWrite = createWriteTool(localCwd);
@@ -81,6 +122,7 @@ export default async function (pi: ExtensionAPI) {
     userConfigError?.message,
     userConfig?.secrets,
     userConfig?.guestOnlyDirectories,
+    userConfig?.mountGitWorktreeMetadata,
   );
 
   async function toggleSandbox(ctx: ExtensionContext) {
@@ -184,9 +226,9 @@ export default async function (pi: ExtensionAPI) {
     async execute(id, params, signal, onUpdate, ctx) {
       if (!sandboxEnabled)
         return localRead.execute(id, params, signal, onUpdate);
-      const activeVm = await ensureVm(ctx);
+      const { vm, mountRoots } = await ensureVm(ctx);
       const tool = createReadTool(localCwd, {
-        operations: createGondolinReadOps(activeVm, localCwd, mounts),
+        operations: createGondolinReadOps(vm, localCwd, mountRoots),
       });
       return tool.execute(id, params, signal, onUpdate);
     },
@@ -197,9 +239,9 @@ export default async function (pi: ExtensionAPI) {
     async execute(id, params, signal, onUpdate, ctx) {
       if (!sandboxEnabled)
         return localWrite.execute(id, params, signal, onUpdate);
-      const activeVm = await ensureVm(ctx);
+      const { vm, mountRoots } = await ensureVm(ctx);
       const tool = createWriteTool(localCwd, {
-        operations: createGondolinWriteOps(activeVm, localCwd, mounts),
+        operations: createGondolinWriteOps(vm, localCwd, mountRoots),
       });
       return tool.execute(id, params, signal, onUpdate);
     },
@@ -210,9 +252,9 @@ export default async function (pi: ExtensionAPI) {
     async execute(id, params, signal, onUpdate, ctx) {
       if (!sandboxEnabled)
         return localEdit.execute(id, params, signal, onUpdate);
-      const activeVm = await ensureVm(ctx);
+      const { vm, mountRoots } = await ensureVm(ctx);
       const tool = createEditTool(localCwd, {
-        operations: createGondolinEditOps(activeVm, localCwd, mounts),
+        operations: createGondolinEditOps(vm, localCwd, mountRoots),
       });
       return tool.execute(id, params, signal, onUpdate);
     },
@@ -223,9 +265,9 @@ export default async function (pi: ExtensionAPI) {
     async execute(id, params, signal, onUpdate, ctx) {
       if (!sandboxEnabled)
         return localBash.execute(id, params, signal, onUpdate);
-      const activeVm = await ensureVm(ctx);
+      const { vm } = await ensureVm(ctx);
       const tool = createBashTool(localCwd, {
-        operations: createGondolinBashOps(activeVm, localCwd),
+        operations: createGondolinBashOps(vm, localCwd),
       });
       return tool.execute(id, params, signal, onUpdate);
     },
@@ -234,23 +276,19 @@ export default async function (pi: ExtensionAPI) {
   // Run user `!` commands inside the VM too
   pi.on("user_bash", async (_event, ctx) => {
     if (!sandboxEnabled) return;
-    const activeVm = await ensureVm(ctx);
-    return { operations: createGondolinBashOps(activeVm, localCwd) };
+    const { vm } = await ensureVm(ctx);
+    return { operations: createGondolinBashOps(vm, localCwd) };
   });
 
   // Instruction selection stays fixed even when tool execution switches to host.
   pi.on("before_agent_start", async (event, ctx) => {
-    if (sandboxInstructions) {
-      event.systemPromptOptions.contextFiles = [
-        sandboxInstructions,
-        ...event.systemPromptOptions.contextFiles.filter(
-          (file) =>
-            path.resolve(path.dirname(file.path)) !== path.resolve(agentDir),
-        ),
-      ];
+    if (selectInstructions) {
+      event.systemPromptOptions.contextFiles = selectInstructions(
+        event.systemPromptOptions.contextFiles,
+      );
     }
     if (!sandboxEnabled) {
-      return sandboxInstructions
+      return selectInstructions
         ? { systemPrompt: event.systemPrompt }
         : undefined;
     }
