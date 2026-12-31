@@ -6,7 +6,29 @@ pi extension providing configurable pi sandbox via Gondolin.
 
 Requires Node.js 24 or newer.
 
-Only runtime dependency: Gondolin. pi supplies extension API.
+Only runtime dependency: Gondolin 0.15 or newer. pi supplies extension API. Gondolin 0.15 required for guest process-group kill on abort.
+
+## Feature: Vibe CLI
+
+Experimental `gondolin-vibe` wrapper runs headless Vibe file, shell, and background-process tools in same Gondolin sandbox. Requires Unix, Node.js 24+, Vibe agent-socket protocol 2, guest Python 3.9+. Interactive Vibe unsupported. Never fall back to host tools.
+
+Wrapper config dir: `--gondolin-config-dir DIR`, else `GONDOLIN_RISES_CONFIG_DIR`, else `${VIBE_HOME:-~/.vibe}/gondolin-rises`. Relative paths resolve against process CWD. Same build config, mounts, secrets, guest-only directories, Git worktree metadata, ownership, and image cache as pi. `toggleHotkey` no effect. `sandboxAgentsFile` supplies optional agent-socket project instructions, not replacement for Vibe host user instructions; blank file supplies none.
+
+`gondolin-vibe --gondolin-update-image` mirrors pi image update: require valid build config, no live Gondolin session, host build dependencies; atomic cache replacement. Without config report nothing to build. No VM start. Startup image warnings name this Vibe update command.
+
+Start VM and verify guest Python before spawn Vibe. Missing/old Python fails with actionable custom-image guidance. Handshake returns protocol 2, absolute guest workspace matching host CWD, guest Python executable, optional instructions. No custom tools declaration.
+
+Socket: fresh 0700 directory, mode 0600 Unix socket, short path, outside every host mount. No safe location fails startup. One compact JSON-RPC 2.0 request line and one reply line per connection. Maximum request line 64 MiB. Answer concurrent requests concurrently. Unknown method returns -32601; malformed request/params return JSON-RPC errors.
+
+`sandbox/execute`: run `/bin/sh -c COMMAND` in requested guest CWD with guest environment; buffer stdout/stderr. Nonzero exit normal result. Timeout aborts exec; Gondolin kills guest process group. Reply error -32001 with `data.timeoutSeconds` for positive timeout. Other exec failure returns sandbox error. No host execution.
+
+`sandbox/readFile`: follow guest symlinks; return base64 of at most `maxBytes` from regular file, else null. Missing, directory, other non-regular file returns null. Read/open failure returns sandbox error. Reject negative/non-integer limit or limit over 32 MiB. Never buffer whole file beyond limit.
+
+Wrapper requires Vibe `-p`/`--prompt` or `--prompt-file`; rejects caller `--agent-socket`, `--workdir`, `--worktree`, `--add-dir`, `--continue`. Forward other args and stdio. Never inject `--auto-approve`. Preserve Vibe exit code; forward SIGINT/SIGTERM. Wrapper notices stderr only. Close socket, abort active execs, close VM once on exit/signal; remove socket directory. Vibe `--resume` allowed as new run.
+
+Model calls, session storage, MCP, hooks, user skills stay on host. Workspace context and project skills come from guest. Vibe ignores project `.vibe` config in sandbox mode. Approvals see guest path strings, not host symlink targets; wrapper adds no approval bypass.
+
+Opt-in real integration test requires Node 24+, Gondolin host dependencies, Python guest image, Vibe protocol 2. Default tests use fake VM/socket client and need neither QEMU nor Vibe.
 
 ## Configuration
 
