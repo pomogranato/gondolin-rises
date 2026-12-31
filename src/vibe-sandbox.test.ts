@@ -13,21 +13,46 @@ type ExecCall = {
     cwd?: string;
     signal?: AbortSignal;
     killSignal?: string;
+    stdout?: string;
+    stderr?: string;
+    windowBytes?: number;
   };
 };
 
 class FakeVm implements GondolinVmLike {
   calls: ExecCall[] = [];
+  killCalls: (string | undefined)[] = [];
   handler: (call: ExecCall) => Promise<SandboxExecResult> = async () => ({
     exitCode: 0,
     stdout: "",
     stderr: "",
   });
 
-  async exec(command: string | string[], options: ExecCall["options"]) {
+  exec(command: string | string[], options: ExecCall["options"]) {
     const call = { command, options };
     this.calls.push(call);
-    return this.handler(call);
+    const result = this.handler(call);
+    return Object.assign(result, {
+      output: async function* () {
+        const resolved = await result;
+        if (resolved.stdout) {
+          yield {
+            stream: "stdout" as const,
+            data: Buffer.from(resolved.stdout),
+          };
+        }
+        if (resolved.stderr) {
+          yield {
+            stream: "stderr" as const,
+            data: Buffer.from(resolved.stderr),
+          };
+        }
+      },
+      kill: (signal?: string) => {
+        this.killCalls.push(signal);
+        return true;
+      },
+    });
   }
 }
 
@@ -139,6 +164,25 @@ test("execute uses guest sh, preserves nonzero result, and passes kill signal", 
   assert.equal(call.options.cwd, "/host/project");
   assert.equal(call.options.killSignal, "SIGKILL");
   assert.equal(call.options.signal, controller.signal);
+  await h.sandbox.close();
+});
+
+test("execute bounds streamed output and kills guest process group", async () => {
+  const h = setup();
+  await h.sandbox.initialize();
+  h.vm.handler = async () => ({
+    exitCode: 0,
+    stdout: "x".repeat(10 * 1024 * 1024 + 1),
+    stderr: "",
+  });
+  await assert.rejects(
+    h.sandbox.execute("generate-output", "/", new AbortController().signal),
+    /combined output|output cap/i,
+  );
+  const call = h.vm.calls.at(-1);
+  assert.equal(call?.options.stdout, "pipe");
+  assert.equal(call?.options.stderr, "pipe");
+  assert.equal(h.vm.killCalls.at(-1), "SIGKILL");
   await h.sandbox.close();
 });
 

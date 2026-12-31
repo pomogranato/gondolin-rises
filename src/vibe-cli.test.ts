@@ -63,6 +63,7 @@ test("parse rejects missing prompt, host socket, incompatible options, and mixed
     ["-p", "hello", "--worktree"],
     ["-p", "hello", "--add-dir", "/other"],
     ["-p", "hello", "--continue"],
+    ["-p", "hello", "-c"],
     ["--gondolin-update-image", "-p", "hello"],
   ]) {
     assert.throws(() => parseVibeCliArgs(args, {}, "/home/test"), VibeCliUsageError);
@@ -225,6 +226,22 @@ test("startup failure never spawns Vibe and returns infrastructure failure", asy
   assert.equal(spawned, false);
   assert.equal(sandbox.closeCalls, 1);
   assert.match(errors.join("\n"), /VM unavailable/);
+});
+
+test("non-Unix host fails before sandbox creation", async () => {
+  let sandboxCreated = false;
+  const errors: string[] = [];
+  const code = await runVibeCli(["-p", "hello"], {
+    platform: "win32",
+    createSandbox: () => {
+      sandboxCreated = true;
+      return new FakeCliSandbox();
+    },
+    stderr: (message) => errors.push(message),
+  });
+  assert.equal(code, 1);
+  assert.equal(sandboxCreated, false);
+  assert.match(errors.join("\n"), /Unix/);
 });
 
 test("update mode and help do not start sandbox", async () => {

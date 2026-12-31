@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import {
   MAX_READ_BYTES,
   VibeAgentSocketServer,
@@ -11,6 +14,7 @@ import {
   type SandboxExecResult,
 } from "./vibe-agent-socket.ts";
 
+const exec = promisify(execFile);
 let nextId = 1;
 
 class FakeSandbox implements AgentSandbox {
@@ -353,4 +357,45 @@ test("close aborts active requests and is idempotent", async () => {
   await aborted.promise;
   await pending;
   await rm(directory, { recursive: true, force: true });
+});
+
+test("close during listen leaves no listener behind", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "vibe-listen-close-"));
+  const socketPath = path.join(directory, "s.sock");
+  const moduleUrl = pathToFileURL(
+    path.join(process.cwd(), "src/vibe-agent-socket.ts"),
+  ).href;
+  const script = `
+    import net from "node:net";
+    import { VibeAgentSocketServer } from ${JSON.stringify(moduleUrl)};
+    const server = new VibeAgentSocketServer(${JSON.stringify(socketPath)}, {});
+    const listening = server.listen();
+    const closing = server.close();
+    await closing;
+    await listening.catch(() => {});
+    const connected = await new Promise((resolve) => {
+      const socket = net.createConnection(${JSON.stringify(socketPath)});
+      const timer = setTimeout(() => {
+        socket.destroy();
+        resolve(false);
+      }, 500);
+      socket.once("connect", () => {
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+    process.exit(connected ? 1 : 0);
+  `;
+  try {
+    await exec(process.execPath, ["--input-type=module", "--eval", script], {
+      timeout: 3000,
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

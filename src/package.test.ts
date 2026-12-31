@@ -24,6 +24,11 @@ test("package includes every runtime module", async () => {
     "src/ownership-provider.ts",
     "src/sandbox.ts",
     "src/user-config.ts",
+    "src/vibe-agent-socket.ts",
+    "src/vibe-bin.ts",
+    "src/vibe-cli.ts",
+    "src/vibe-config.ts",
+    "src/vibe-sandbox.ts",
   ]);
   assert.equal(
     paths.some((p) => p.endsWith(".test.ts")),
