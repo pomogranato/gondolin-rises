@@ -186,6 +186,163 @@ test("execute bounds streamed output and kills guest process group", async () =>
   await h.sandbox.close();
 });
 
+test("output cap waits for killed exec result", { timeout: 2000 }, async () => {
+  const h = setup();
+  await h.sandbox.initialize();
+  const result = Promise.withResolvers<SandboxExecResult>();
+  const killed = Promise.withResolvers<void>();
+  const process = Object.assign(result.promise, {
+    output: async function* () {
+      yield {
+        stream: "stdout" as const,
+        data: Buffer.alloc(10 * 1024 * 1024 + 1),
+      };
+    },
+    kill: (_signal?: string) => {
+      killed.resolve();
+      return true;
+    },
+  });
+  h.vm.exec = () => process;
+  let settled = false;
+  const executing = h.sandbox.execute(
+    "generate-output",
+    "/",
+    new AbortController().signal,
+  );
+  const observed = executing.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await killed.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  result.resolve({ exitCode: 137, stdout: "", stderr: "" });
+  await assert.rejects(executing, /combined output cap/);
+  await observed;
+  await h.sandbox.close();
+});
+
+test("exec failure waits for output stream settlement", { timeout: 2000 }, async () => {
+  const h = setup();
+  await h.sandbox.initialize();
+  const result = Promise.withResolvers<SandboxExecResult>();
+  const outputStarted = Promise.withResolvers<void>();
+  const finishOutput = Promise.withResolvers<void>();
+  const process = Object.assign(result.promise, {
+    output: async function* () {
+      outputStarted.resolve();
+      await finishOutput.promise;
+    },
+    kill: (_signal?: string) => true,
+  });
+  h.vm.exec = () => process;
+  let settled = false;
+  const executing = h.sandbox.execute(
+    "output",
+    "/",
+    new AbortController().signal,
+  );
+  const observed = executing.catch(() => {
+    settled = true;
+  });
+  await outputStarted.promise;
+  result.reject(new Error("VM connection lost"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  finishOutput.resolve();
+  await assert.rejects(executing, /VM connection lost/);
+  await observed;
+  await h.sandbox.close();
+});
+
+test("output stream failure kills exec and waits for its result", async () => {
+  const h = setup();
+  await h.sandbox.initialize();
+  const result = Promise.withResolvers<SandboxExecResult>();
+  const process = Object.assign(result.promise, {
+    output: async function* () {
+      yield { stream: "stdout" as const, data: Buffer.from("partial") };
+      throw new Error("output stream lost");
+    },
+    kill: (signal?: string) => {
+      h.vm.killCalls.push(signal);
+      return true;
+    },
+  });
+  h.vm.exec = () => process;
+  let settled = false;
+  const executing = h.sandbox.execute(
+    "output",
+    "/",
+    new AbortController().signal,
+  );
+  const observed = executing.catch(() => {
+    settled = true;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(h.vm.killCalls.at(-1), "SIGKILL");
+  assert.equal(settled, false);
+  result.resolve({ exitCode: 137, stdout: "", stderr: "" });
+  await assert.rejects(executing, /output stream lost/);
+  await observed;
+  await h.sandbox.close();
+});
+
+test("streamed output preserves split UTF-8 and both streams", async () => {
+  const h = setup();
+  await h.sandbox.initialize();
+  const encoded = Buffer.from("A€B");
+  const result = Promise.resolve<SandboxExecResult>({
+    exitCode: 0,
+    stdout: "ignored",
+    stderr: "ignored",
+  });
+  const process = Object.assign(result, {
+    output: async function* () {
+      yield { stream: "stdout" as const, data: encoded.subarray(0, 2) };
+      yield { stream: "stderr" as const, data: Buffer.from("error") };
+      yield { stream: "stdout" as const, data: encoded.subarray(2) };
+    },
+    kill: (_signal?: string) => true,
+  });
+  h.vm.exec = () => process;
+  assert.deepEqual(
+    await h.sandbox.execute("output", "/", new AbortController().signal),
+    { exitCode: 0, stdout: "A€B", stderr: "error" },
+  );
+  await h.sandbox.close();
+});
+
+test("Python detection and read helper output are bounded", async () => {
+  const detection = setup(async () => ({
+    exitCode: 0,
+    stdout: "x".repeat(64 * 1024 + 1),
+    stderr: "",
+  }));
+  await assert.rejects(detection.sandbox.initialize(), /output cap 65536/);
+  assert.equal(detection.vm.killCalls.at(-1), "SIGKILL");
+  await detection.sandbox.close();
+
+  const read = setup();
+  await read.sandbox.initialize();
+  read.vm.handler = async () => ({
+    exitCode: 0,
+    stdout: "x".repeat(64 * 1024 + 1),
+    stderr: "",
+  });
+  await assert.rejects(
+    read.sandbox.readFile("/file", 0, new AbortController().signal),
+    /output cap 65536/,
+  );
+  assert.equal(read.vm.killCalls.at(-1), "SIGKILL");
+  await read.sandbox.close();
+});
+
 test("already-aborted execute never starts guest command", async () => {
   const h = setup();
   await h.sandbox.initialize();

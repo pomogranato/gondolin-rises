@@ -17,6 +17,40 @@ import {
 const exec = promisify(execFile);
 let nextId = 1;
 
+type RpcResult = {
+  protocolVersion: number;
+  workspace: string;
+  python: string;
+  instructions: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  contentBase64: string | null;
+};
+
+type RpcError = {
+  code: number;
+  message: string;
+  data: { timeoutSeconds: number };
+};
+
+type RpcReply = {
+  jsonrpc: string;
+  id: string | number | null;
+  result?: RpcResult;
+  error?: RpcError;
+};
+
+function resultOf(reply: RpcReply): RpcResult {
+  assert.ok(reply.result, reply.error?.message);
+  return reply.result;
+}
+
+function errorOf(reply: RpcReply): RpcError {
+  assert.ok(reply.error);
+  return reply.error;
+}
+
 class FakeSandbox implements AgentSandbox {
   initializeCalls = 0;
   executeCalls: { command: string; cwd: string; signal: AbortSignal }[] = [];
@@ -71,8 +105,11 @@ async function harness(
   }
 }
 
-async function rawRequest(socketPath: string, line: string): Promise<any> {
-  return new Promise((resolve, reject) => {
+async function rawRequest(
+  socketPath: string,
+  line: string,
+): Promise<RpcReply> {
+  return new Promise<RpcReply>((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     const chunks: Buffer[] = [];
     const timer = setTimeout(() => {
@@ -85,7 +122,7 @@ async function rawRequest(socketPath: string, line: string): Promise<any> {
       clearTimeout(timer);
       const text = Buffer.concat(chunks).toString("utf8");
       try {
-        resolve(JSON.parse(text));
+        resolve(JSON.parse(text) as RpcReply);
       } catch (error) {
         reject(error);
       }
@@ -101,7 +138,7 @@ async function request(
   socketPath: string,
   method: string,
   params: unknown,
-): Promise<any> {
+): Promise<RpcReply> {
   const id = nextId++;
   return rawRequest(
     socketPath,
@@ -120,7 +157,7 @@ test("handshake, execute, read, and unknown method follow protocol v2", async ()
   await harness(async ({ sandbox, socketPath }) => {
     const initialized = await initialize(socketPath);
     assert.equal(initialized.jsonrpc, "2.0");
-    assert.deepEqual(initialized.result, {
+    assert.deepEqual(resultOf(initialized), {
       protocolVersion: 2,
       workspace: "/work/project",
       python: "/usr/bin/python3",
@@ -133,9 +170,10 @@ test("handshake, execute, read, and unknown method follow protocol v2", async ()
       cwd: "/work/project",
       timeout: null,
     });
-    assert.equal(executed.result.exitCode, 7);
-    assert.equal(executed.result.stdout, "bad");
-    assert.equal(executed.result.stderr, "error");
+    const executeResult = resultOf(executed);
+    assert.equal(executeResult.exitCode, 7);
+    assert.equal(executeResult.stdout, "bad");
+    assert.equal(executeResult.stderr, "error");
     assert.equal(sandbox.executeCalls[0].command, "exit 7");
     assert.equal(sandbox.executeCalls[0].cwd, "/work/project");
 
@@ -143,14 +181,13 @@ test("handshake, execute, read, and unknown method follow protocol v2", async ()
       path: "/work/project/a.txt",
       maxBytes: 1024,
     });
-    assert.equal(
-      Buffer.from(read.result.contentBase64, "base64").toString(),
-      "content",
-    );
+    const content = resultOf(read).contentBase64;
+    if (typeof content !== "string") assert.fail("Missing read content");
+    assert.equal(Buffer.from(content, "base64").toString(), "content");
     assert.equal(sandbox.readCalls[0].maxBytes, 1024);
 
     const unknown = await request(socketPath, "tools/call", {});
-    assert.equal(unknown.error.code, -32601);
+    assert.equal(errorOf(unknown).code, -32601);
   });
 });
 
@@ -191,7 +228,7 @@ test("requests run concurrently", { timeout: 2000 }, async () => {
     release.resolve();
     const replies = await Promise.all([first, second]);
     assert.deepEqual(
-      replies.map((reply) => reply.result.stdout).sort(),
+      replies.map((reply) => resultOf(reply).stdout).sort(),
       ["first", "second"],
     );
     assert.equal(peak, 2);
@@ -229,8 +266,9 @@ test("execute timeout aborts guest exec and returns -32001", async () => {
       cwd: "/",
       timeout: 0.02,
     });
-    assert.equal(reply.error.code, -32001);
-    assert.equal(reply.error.data.timeoutSeconds, 0.02);
+    const error = errorOf(reply);
+    assert.equal(error.code, -32001);
+    assert.equal(error.data.timeoutSeconds, 0.02);
     await aborted.promise;
   });
 });
@@ -246,8 +284,9 @@ test("real sandbox failure is not misreported as command timeout", async () => {
       cwd: "/",
       timeout: 1,
     });
-    assert.equal(reply.error.code, -32603);
-    assert.match(reply.error.message, /VM connection lost/);
+    const error = errorOf(reply);
+    assert.equal(error.code, -32603);
+    assert.match(error.message, /VM connection lost/);
   });
 });
 
@@ -259,7 +298,7 @@ test("read limits are validated before guest access", async () => {
         path: "/work/project/a.txt",
         maxBytes,
       });
-      assert.equal(reply.error.code, -32602);
+      assert.equal(errorOf(reply).code, -32602);
     }
     assert.equal(sandbox.readCalls.length, 0);
     sandbox.readResult = null;
@@ -267,21 +306,21 @@ test("read limits are validated before guest access", async () => {
       path: "/missing",
       maxBytes: 0,
     });
-    assert.equal(missing.result.contentBase64, null);
+    assert.equal(resultOf(missing).contentBase64, null);
   });
 });
 
 test("malformed JSON and invalid params return JSON-RPC errors", async () => {
   await harness(async ({ socketPath }) => {
     const malformed = await rawRequest(socketPath, "not-json\n");
-    assert.equal(malformed.error.code, -32600);
+    assert.equal(errorOf(malformed).code, -32600);
     assert.equal(malformed.id, null);
 
     const invalid = await request(socketPath, "agent/initialize", {
       protocolVersion: 1,
       vibeVersion: "old",
     });
-    assert.equal(invalid.error.code, -32602);
+    assert.equal(errorOf(invalid).code, -32602);
 
     await initialize(socketPath);
     const wrongParams = await request(socketPath, "sandbox/execute", {
@@ -289,7 +328,7 @@ test("malformed JSON and invalid params return JSON-RPC errors", async () => {
       cwd: "/",
       timeout: null,
     });
-    assert.equal(wrongParams.error.code, -32602);
+    assert.equal(errorOf(wrongParams).code, -32602);
   });
 });
 

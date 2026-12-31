@@ -70,6 +70,16 @@ test("parse rejects missing prompt, host socket, incompatible options, and mixed
   }
 });
 
+test("parse accepts attached prompt values and rejects clustered continue", () => {
+  for (const args of [["-phello"], ["-p=hello"], ["--prompt=hello"]]) {
+    assert.deepEqual(parseVibeCliArgs(args, {}, "/home/test").vibeArgs, args);
+  }
+  assert.throws(
+    () => parseVibeCliArgs(["-cphello"], {}, "/home/test"),
+    /continue|incompatible/i,
+  );
+});
+
 test("private socket directory skips host mounts and uses owner-only mode", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "vibe-socket-test-"));
   const mounted = path.join(root, "mounted");
@@ -141,8 +151,10 @@ class FakeChild extends EventEmitter implements VibeChildProcess {
   }
 }
 
-async function socketRequest(socketPath: string): Promise<any> {
-  return new Promise((resolve, reject) => {
+type InitializeReply = { result: { workspace: string } };
+
+async function socketRequest(socketPath: string): Promise<InitializeReply> {
+  return new Promise<InitializeReply>((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     const chunks: Buffer[] = [];
     socket.on("connect", () => {
@@ -156,7 +168,11 @@ async function socketRequest(socketPath: string): Promise<any> {
       );
     });
     socket.on("data", (chunk) => chunks.push(chunk));
-    socket.on("end", () => resolve(JSON.parse(Buffer.concat(chunks).toString())));
+    socket.on("end", () =>
+      resolve(
+        JSON.parse(Buffer.concat(chunks).toString()) as InitializeReply,
+      ),
+    );
     socket.on("error", reject);
   });
 }
@@ -242,6 +258,29 @@ test("non-Unix host fails before sandbox creation", async () => {
   assert.equal(code, 1);
   assert.equal(sandboxCreated, false);
   assert.match(errors.join("\n"), /Unix/);
+});
+
+test("wrapper forwards signals and preserves Vibe exit code", async () => {
+  const sandbox = new FakeCliSandbox();
+  const child = new FakeChild();
+  const signals = new EventEmitter();
+  child.kill = (signal: NodeJS.Signals = "SIGTERM") => {
+    child.killCalls.push(signal);
+    return true;
+  };
+  const code = await runVibeCli(["-p", "hello"], {
+    signals,
+    createSandbox: () => sandbox,
+    spawnProcess: () => {
+      setTimeout(() => signals.emit("SIGTERM"), 5);
+      setTimeout(() => child.finish(3), 20);
+      return child;
+    },
+    stderr: () => {},
+  });
+  assert.equal(code, 3);
+  assert.deepEqual(child.killCalls, ["SIGTERM"]);
+  assert.equal(sandbox.closeCalls, 1);
 });
 
 test("update mode and help do not start sandbox", async () => {
