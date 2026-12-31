@@ -181,6 +181,7 @@ export async function getStartupImage(
   notify: (message: string, level: "warning" | "error") => void,
   configError?: string,
   imagesDir = getImageCacheDir(),
+  updateCommand = "pi --update-gondolin-image --print",
 ): Promise<string | undefined> {
   if (!buildConfig && !configError) return undefined;
   if (configError)
@@ -196,7 +197,7 @@ export async function getStartupImage(
   } catch (error) {
     notify(
       `Cannot load active Gondolin image at ${path.join(imagesDir, "active.json")}. Run ` +
-        "`pi --update-gondolin-image --print` to rebuild it. " +
+        `\`${updateCommand}\` to rebuild it. ` +
         (error instanceof Error ? error.message : String(error)),
       "error",
     );
@@ -206,7 +207,7 @@ export async function getStartupImage(
   if (!pointer) {
     if (buildConfig)
       notify(
-        "Warning: Custom Gondolin image is outdated. Run `pi --update-gondolin-image --print` to rebuild it.",
+        `Warning: Custom Gondolin image is outdated. Run \`${updateCommand}\` to rebuild it.`,
         "warning",
       );
     return undefined;
@@ -218,7 +219,7 @@ export async function getStartupImage(
       !isDeepStrictEqual(pointer.sourceConfig ?? pointer.config, buildConfig))
   ) {
     notify(
-      "Warning: Custom Gondolin image is outdated. Run `pi --update-gondolin-image --print` to rebuild it.",
+      `Warning: Custom Gondolin image is outdated. Run \`${updateCommand}\` to rebuild it.`,
       "warning",
     );
   }

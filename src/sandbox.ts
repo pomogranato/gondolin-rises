@@ -29,6 +29,10 @@ export function createSandbox(
   configuredSecrets: Readonly<Record<string, UserSecret>> = {},
   guestOnlyDirectories: readonly string[] = [],
   mountGitWorktreeMetadata = false,
+  runtime: {
+    notify?: (message: string, level: "info" | "warning" | "error") => void;
+    updateCommand?: string;
+  } = {},
 ) {
   const hostUid = process.geteuid?.();
   const hostGid = process.getegid?.();
@@ -40,13 +44,20 @@ export function createSandbox(
   let closing: Promise<void> | null = null;
 
   async function ensureVm(ctx?: ExtensionContext) {
+    const emit = (
+      message: string,
+      level: "info" | "warning" | "error",
+    ) => {
+      ctx?.ui.notify(message, level);
+      runtime.notify?.(message, level);
+    };
     if (stopped) throw new Error("Gondolin sandbox shut down");
     if (running) return running;
     if (vmStarting) return vmStarting;
 
     vmStarting = (async () => {
       if (mountsError) {
-        ctx?.ui.notify(mountsError, "error");
+        emit(mountsError, "error");
         throw new Error(mountsError);
       }
       let secretEnv: Record<string, string> = {};
@@ -57,7 +68,7 @@ export function createSandbox(
       )) {
         const value = process.env[hostEnv];
         if (!value) {
-          ctx?.ui.notify(
+          emit(
             `Missing secret environment variable ${hostEnv} (configured for ${name})`,
             "warning",
           );
@@ -73,7 +84,7 @@ export function createSandbox(
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
-          ctx?.ui.notify(message, "error");
+          emit(message, "error");
           throw error;
         }
       }
@@ -88,9 +99,11 @@ export function createSandbox(
         (message, level) => {
           if (imageNoticesShown.has(message)) return;
           imageNoticesShown.add(message);
-          ctx?.ui.notify(message, level);
+          emit(message, level);
         },
         configError,
+        undefined,
+        runtime.updateCommand,
       );
       const runtimeImagePath = imagePath ?? process.env.GONDOLIN_GUEST_DIR;
       const manifest = runtimeImagePath
@@ -104,7 +117,7 @@ export function createSandbox(
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        ctx?.ui.notify(message, "error");
+        emit(message, "error");
         throw error;
       }
 
@@ -196,7 +209,7 @@ Repair the worktree, check guestOnlyDirectories, or disable mountGitWorktreeMeta
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        ctx?.ui.notify(message, "error");
+        emit(message, "error");
         throw error;
       }
       if (stopped) throw new Error("Gondolin sandbox shut down");
@@ -220,7 +233,7 @@ Repair the worktree, check guestOnlyDirectories, or disable mountGitWorktreeMeta
         "gondolin",
         ctx.ui.theme.fg("accent", `Gondolin: on (mount ${mountPath})`),
       );
-      ctx?.ui.notify(
+      emit(
         `Gondolin VM ready. Host CWD mounted at same guest path: ${mountPath}`,
         "info",
       );

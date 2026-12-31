@@ -1,12 +1,18 @@
 {
   "name": "gondolin-rises",
   "version": "0.1.0",
-  "description": "pi extension providing a configurable sandbox via Gondolin",
+  "description": "Pi extension and Vibe CLI wrapper providing a configurable Gondolin sandbox",
   "type": "module",
   "license": "Apache-2.0",
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "vibe",
+    "gondolin",
+    "sandbox"
   ],
+  "bin": {
+    "gondolin-vibe": "./src/vibe-bin.ts"
+  },
   "files": [
     "src/",
     "README.md",
@@ -26,7 +32,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@earendil-works/gondolin": "^0.14.0"
+    "@earendil-works/gondolin": "^0.15.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
