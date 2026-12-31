@@ -1,13 +1,15 @@
 # Gondolin Rises
 
-[pi](https://github.com/earendil-works/pi) extension running `read`, `write`, `edit`, and `bash` inside a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM.
+[pi](https://github.com/earendil-works/pi) extension running `read`, `write`, `edit`, and `bash` inside a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM. The package also provides `gondolin-vibe`, an experimental wrapper for headless [Vibe](https://github.com/mistralai/mistral-vibe) file, shell, and background-process tools in the same sandbox.
 
 Based on upstream [pi-gondolin.ts example](https://github.com/earendil-works/gondolin/blob/main/host/examples/pi-gondolin.ts). Entry point: [`src/index.ts`](src/index.ts).
 
 ## Requirements
 
 - Node.js 24 or newer.
-- pi installed, with `pi` on `PATH`.
+- pi installed, with `pi` on `PATH` for the Pi extension.
+- Unix and Vibe with agent-socket protocol 2 for `gondolin-vibe`. Install Vibe separately and put `vibe` on `PATH`, or set `GONDOLIN_VIBE_BINARY` to its executable.
+- Python 3.9 or newer in the guest image for `gondolin-vibe`.
 - QEMU system emulator matching guest architecture for default `qemu` backend.
 - `qemu-img` for copy-on-write root disk.
 - Native custom image builds need `cpio`, `lz4`, and `mke2fs` from `e2fsprogs`.
@@ -31,7 +33,7 @@ On Arch (x86):
 pacman -S qemu-img qemu-system-x86 lz4 cpio e2fsprogs
 ```
 
-Pi checks host tools before VM startup and custom image builds, and lists missing dependencies with install hints. `GONDOLIN_VMM=krun` skips QEMU system emulator check.
+Pi and the Vibe wrapper check host tools before VM startup and custom image builds, and list missing dependencies with install hints. `GONDOLIN_VMM=krun` skips QEMU system emulator check.
 
 ## Install
 
@@ -45,7 +47,53 @@ Or use local installation:
 pi --no-extensions -e /path/to/gondolin-rises
 ```
 
+Install the Vibe wrapper from a local checkout to expose `gondolin-vibe`:
+
+```sh
+npm install --global /path/to/gondolin-rises
+gondolin-vibe --help
+```
+
 ## Features
+
+### Vibe CLI (experimental)
+
+`gondolin-vibe` runs headless Vibe tools in Gondolin through agent-socket protocol 2. It requires Unix, Node.js 24 or newer, a compatible Vibe executable, and Python 3.9 or newer in the guest. Interactive Vibe is unsupported. The wrapper requires `-p`/`--prompt` or `--prompt-file`, rejects caller-supplied `--agent-socket`, `--workdir`, `--worktree`, `--add-dir`, and `-c`/`--continue`, and never falls back to host tools. `--resume` starts a new sandboxed run. Vibe's exit code is preserved, and SIGINT/SIGTERM are forwarded.
+
+```sh
+gondolin-vibe -p "Run the project tests and summarize failures"
+gondolin-vibe --prompt-file ./prompt.txt --max-turns 4
+gondolin-vibe --gondolin-config-dir ./gondolin-config -p "Inspect this repository"
+```
+
+The wrapper never injects `--auto-approve`. Passing it remains an explicit caller choice. Approvals see guest path strings, not host symlink targets, and the wrapper adds no approval bypass.
+
+#### Vibe configuration
+
+Configuration directory precedence is:
+
+1. `--gondolin-config-dir DIR`.
+2. `GONDOLIN_RISES_CONFIG_DIR`.
+3. `${VIBE_HOME:-~/.vibe}/gondolin-rises`.
+
+Relative directory options resolve against the process CWD. The directory uses the same `gondolin-build-config.json` and `gondolin-rises.json` formats as Pi, including mounts, secrets, guest-only directories, linked Git worktree metadata, ownership translation, and the shared image cache. `toggleHotkey` has no effect. `sandboxAgentsFile` supplies optional project instructions through the agent-socket handshake; it does not replace Vibe's host user instructions. A blank file supplies no socket instructions.
+
+If the default image does not provide Python, configure a custom guest image before starting the wrapper. Generate a starting build config, then add `python3` to the generated `alpine.rootfsPackages` list:
+
+```sh
+mkdir -p "${VIBE_HOME:-$HOME/.vibe}/gondolin-rises"
+npx gondolin build --init-config > "${VIBE_HOME:-$HOME/.vibe}/gondolin-rises/gondolin-build-config.json"
+# Edit the generated file to add python3, then build:
+gondolin-vibe --gondolin-update-image
+```
+
+The package list replaces Gondolin's default list, so edit the generated list rather than replacing it with only `python3`. Startup never builds an image automatically. The update command requires a valid build config and host build dependencies, and any live Gondolin session blocks it. Without a build config it reports that there is nothing to build. It does not start a VM. Startup warnings for stale or broken custom images name this Vibe update command.
+
+#### Vibe trust boundary
+
+Host CWD and configured mounts are writable from the guest at the same absolute paths. Guest commands run with guest root privileges, subject to Gondolin's mount containment, symlink restrictions, and guest-only rules. The agent socket uses a fresh mode-0700 directory outside every host mount and a mode-0600 Unix socket.
+
+Model calls, session storage, MCP, hooks, and user skills remain on the host. Workspace context and project skills come from the guest. Vibe ignores project `.vibe` config in sandbox mode. Host environment variables are not forwarded wholesale; only explicitly configured Gondolin secret placeholders and HTTP hooks are used. Sandboxing guest tools does not prevent the host-side model from receiving workspace contents or network destinations allowed by Gondolin policy.
 
 ### Sandbox
 
@@ -87,7 +135,7 @@ Configure HTTP secrets in the same file by mapping guest environment variable na
 }
 ```
 
-Set `GITHUB_TOKEN` in pi's host environment. Guest sees placeholder in `GH_TOKEN`; Gondolin substitutes real value into supported outbound request headers for listed hosts. Missing or empty credentials block sandbox startup. Guest variable names must match `[A-Za-z_][A-Za-z0-9_]*`; `HOME` is reserved. Per-secret `hosts` only limits token substitution; it does not restrict general network access. Tokens still grant guest code their full permissions at allowed hosts.
+Set `GITHUB_TOKEN` in pi's host environment. Guest sees placeholder in `GH_TOKEN`; Gondolin substitutes real value into supported outbound request headers for listed hosts. Missing or empty credentials warn and skip those secrets without blocking sandbox startup. Guest variable names must match `[A-Za-z_][A-Za-z0-9_]*`; `HOME` is reserved. Per-secret `hosts` only limits token substitution; it does not restrict general network access. Tokens still grant guest code their full permissions at allowed hosts.
 
 When off, `read`, `write`, `edit`, `bash`, and user `!` commands run directly on host, without VM isolation. Status and notification show current state.
 
@@ -186,6 +234,7 @@ Runtime owners:
 - `src/operations.ts`: VM filesystem and bash adapters; current path policy unchanged.
 - `src/sandbox.ts`: VM startup, reuse, and idempotent shutdown, including pending startup.
 - `src/ownership-provider.ts`: mounted metadata ownership view; other provider operations unchanged.
+- `src/vibe-*.ts`: headless CLI, production wiring, protocol-2 socket, bounded guest execution, and guest file reads.
 
 Checks:
 
@@ -197,7 +246,16 @@ npm run lint
 npm run format:check
 ```
 
-Tests use Node.js `node:test`, written in TypeScript beside source files in `src/`. Node.js runs tests with native type stripping; `npm run typecheck` checks source, tests, and fixtures. Tests and fixtures stay out of published package. Integration test executes real pi tools with fake Gondolin VM and isolated fake executable prerequisites; no LLM calls, image downloads, or QEMU needed. Development pins pi `1.3.0` as tested API baseline; host supplies pi at runtime, following pi's wildcard peer convention. Other dependencies use version ranges. Runtime and pi API dependency updates need human review.
+Vibe's real VM protocol test and actual-Vibe end-to-end test are opt-in:
+
+```sh
+GONDOLIN_VIBE_REAL_TEST=1 node --experimental-test-module-mocks --test src/vibe-real.integration.test.ts
+GONDOLIN_VIBE_E2E_TEST=1 node --experimental-test-module-mocks --test src/vibe-e2e.integration.test.ts
+```
+
+The real protocol test needs Gondolin host dependencies and a Python guest image, but no Vibe executable or model call. The end-to-end test also needs actual Vibe and model credentials. It supplies `--auto-approve` itself, makes model calls that can incur cost, and must only be run with explicit approval in a disposable environment. Both tests are skipped by default.
+
+Tests use Node.js `node:test`, written in TypeScript beside source files in `src/`. Node.js runs tests with native type stripping; `npm run typecheck` checks source, tests, and fixtures. Tests and fixtures stay out of published package. Integration test executes real pi tools with fake Gondolin VM and isolated fake executable prerequisites; no LLM calls, image downloads, or QEMU needed. Vibe unit tests use fake VMs and socket clients. Development pins pi `1.3.0` as tested API baseline; host supplies pi at runtime, following pi's wildcard peer convention. Other dependencies use version ranges. Runtime and pi API dependency updates need human review.
 
 ## License
 
